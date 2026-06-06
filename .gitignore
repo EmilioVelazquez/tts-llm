@@ -1,0 +1,7 @@
+src/input/
+output/
+kokoro-env/
+__pycache__/
+*.pyc
+src/model/
+src/voices/

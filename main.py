@@ -7,12 +7,54 @@ import sys
 from pathlib import Path
 import asyncio
 import argparse
+import re
 
 # Configuration Variables
 INPUT_DIR = Path("src/input").resolve()
 OUTPUT_DIR = Path("output")
 MODEL_PATH = Path("src/model/kokoro-v1.0.onnx")
 VOICES_PATH = Path("src/voices/voices-v1.0.bin")
+
+def split_text(text, max_chars=400):
+    """Splits text into chunks of max_chars, preferring to break at punctuation or spaces."""
+    chunks = []
+    # Replace whitespace with single spaces
+    text = re.sub(r'\s+', ' ', text).strip()
+    
+    while text:
+        if len(text) <= max_chars:
+            chunks.append(text)
+            break
+            
+        # Find the last sentence terminator within max_chars
+        match = re.search(r'([.?!])\s', text[:max_chars][::-1])
+        if match:
+            split_idx = max_chars - match.start()
+            chunks.append(text[:split_idx].strip())
+            text = text[split_idx:].strip()
+            continue
+            
+        # If no sentence terminator, try finding a comma
+        match = re.search(r'([,])\s', text[:max_chars][::-1])
+        if match:
+            split_idx = max_chars - match.start()
+            chunks.append(text[:split_idx].strip())
+            text = text[split_idx:].strip()
+            continue
+            
+        # If no punctuation, just split at the last space
+        match = re.search(r'\s', text[:max_chars][::-1])
+        if match:
+            split_idx = max_chars - match.start()
+            chunks.append(text[:split_idx].strip())
+            text = text[split_idx:].strip()
+            continue
+            
+        # If no spaces (very long word), force split
+        chunks.append(text[:max_chars])
+        text = text[max_chars:]
+        
+    return chunks
 
 async def process_chunk(kokoro, chunk_text, chunk_idx, semaphore, voice_id):
     """Processes a single text chunk into audio using a semaphore to limit concurrency."""
@@ -105,10 +147,10 @@ async def main():
         print("Critical Error: The input file is empty.")
         sys.exit(1)
 
-    # Split text into paragraphs
-    paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
-    if not paragraphs:
-        print("Critical Error: No valid paragraphs found in the file.")
+    # Split text into smaller chunks to prevent exceeding Kokoro's 510 phoneme limit
+    text_chunks = split_text(text, max_chars=400)
+    if not text_chunks:
+        print("Critical Error: No valid text chunks found in the file.")
         sys.exit(1)
 
     # 2. Initialization
@@ -116,15 +158,15 @@ async def main():
     kokoro = Kokoro("src/model/kokoro-v1.0.onnx", "src/voices/voices-v1.0.bin")
 
     # 3. Parallel Streaming Synthesis
-    print(f"Synthesizing {len(text)} characters ({len(paragraphs)} paragraphs) into audio with concurrency {args.concurrency}...")
+    print(f"Synthesizing {len(text)} characters ({len(text_chunks)} chunks) into audio with concurrency {args.concurrency}...")
     start_time = time.time()
     
     semaphore = asyncio.Semaphore(args.concurrency)
     
-    # Create tasks for all paragraphs
+    # Create tasks for all chunks
     tasks = []
-    for idx, paragraph in enumerate(paragraphs):
-        task = asyncio.create_task(process_chunk(kokoro, paragraph, idx, semaphore, args.voice))
+    for idx, chunk_text in enumerate(text_chunks):
+        task = asyncio.create_task(process_chunk(kokoro, chunk_text, idx, semaphore, args.voice))
         tasks.append(task)
         
     # Run them concurrently and wait for all to finish
